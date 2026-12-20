@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenTick Lite</title>
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  html,body{margin:0;height:100%;font-family:system-ui,sans-serif;background:#131722;color:#d1d4dc}
+  body{display:flex;flex-direction:column}
+  header{display:flex;gap:6px;align-items:center;padding:6px 8px;background:#1e222d;flex-wrap:wrap}
+  button{background:#2a2e39;color:#d1d4dc;border:0;padding:6px 10px;border-radius:4px;cursor:pointer;font-size:13px}
+  button.active{background:#2962ff;color:#fff}
+  button.buy{background:#089981;color:#fff}
+  button.sell{background:#f23645;color:#fff}
+  label{font-size:13px;margin-inline-end:8px}
+  #chart{flex:1;min-height:0}
+  #info{padding:6px 8px;font-size:13px;background:#1e222d;direction:ltr}
+</style>
+</head>
+<body>
+<header id="tfs"></header>
+<header>
+  <label><input type="checkbox" id="sma" checked> SMA 20</label>
+  <label><input type="checkbox" id="ema" checked> EMA 50</label>
+  <button class="buy" id="buy">شراء 1</button>
+  <button class="sell" id="sell">بيع 1</button>
+  <span style="font-size:12px;opacity:.7">تداول تجريبي بأسعار محاكاة</span>
+</header>
+<div id="chart"></div>
+<div id="info"></div>
+
+<script>
+// ---------- بيانات محاكاة (شمعات دقيقة عشوائية قابلة للتكرار) ----------
+const TFS = {'1m':60,'5m':300,'15m':900,'30m':1800,'1h':3600,'2h':7200,'4h':14400,'1D':86400};
+let seed = 42;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+const BASE = [];
+const start = Math.floor(Date.now() / 1000 / 60) * 60 - 20000 * 60;
+let p = 100;
+for (let i = 0; i < 20000; i++) {
+  const o = p;
+  const c = Math.max(1, o + (rnd() - 0.5) * 0.4 + Math.sin(i / 500) * 0.05);
+  const h = Math.max(o, c) + rnd() * 0.2;
+  const l = Math.min(o, c) - rnd() * 0.2;
+  BASE.push({ time: start + i * 60, open: o, high: h, low: l, close: c });
+  p = c;
+}
+
+// ---------- تجميع الشمعات حسب الإطار الزمني ----------
+function aggregate(tf) {
+  const sec = TFS[tf], out = [];
+  let cur = null;
+  for (const b of BASE) {
+    const k = Math.floor(b.time / sec) * sec;
+    if (!cur || cur.time !== k) {
+      if (cur) out.push(cur);
+      cur = { time: k, open: b.open, high: b.high, low: b.low, close: b.close };
+    } else {
+      cur.high = Math.max(cur.high, b.high);
+      cur.low = Math.min(cur.low, b.low);
+      cur.close = b.close;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+// ---------- المؤشرات ----------
+function sma(data, n) {
+  const r = []; let s = 0;
+  for (let i = 0; i < data.length; i++) {
+    s += data[i].close;
+    if (i >= n) s -= data[i - n].close;
+    if (i >= n - 1) r.push({ time: data[i].time, value: s / n });
+  }
+  return r;
+}
+function ema(data, n) {
+  const r = [], k = 2 / (n + 1); let e = null;
+  for (let i = 0; i < data.length; i++) {
+    const c = data[i].close;
+    e = e === null ? c : c * k + e * (1 - k);
+    if (i >= n - 1) r.push({ time: data[i].time, value: e });
+  }
+  return r;
+}
+
+// ---------- الرسم البياني ----------
+const el = document.getElementById('chart');
+const chart = LightweightCharts.createChart(el, {
+  layout: { background: { color: '#131722' }, textColor: '#d1d4dc' },
+  grid: { vertLines: { color: '#2a2e39' }, horzLines: { color: '#2a2e39' } },
+  timeScale: { timeVisible: true, secondsVisible: false }
+});
+const candles = chart.addCandlestickSeries({
+  upColor: '#089981', downColor: '#f23645', borderVisible: false,
+  wickUpColor: '#089981', wickDownColor: '#f23645'
+});
+const smaS = chart.addLineSeries({ color: '#f7d000', lineWidth: 2 });
+const emaS = chart.addLineSeries({ color: '#2962ff', lineWidth: 2 });
+new ResizeObserver(e => {
+  const r = e[0].contentRect;
+  chart.resize(r.width, r.height);
+}).observe(el);
+
+let tf = '1h', data = [];
+
+function render() {
+  data = aggregate(tf);
+  candles.setData(data);
+  smaS.setData(document.getElementById('sma').checked ? sma(data, 20) : []);
+  emaS.setData(document.getElementById('ema').checked ? ema(data, 50) : []);
+  chart.timeScale().fitContent();
+  info();
+}
+
+// أزرار الإطارات الزمنية
+const tfsEl = document.getElementById('tfs');
+Object.keys(TFS).forEach(k => {
+  const b = document.createElement('button');
+  b.textContent = k;
+  if (k === tf) b.classList.add('active');
+  b.onclick = () => {
+    tf = k;
+    document.querySelectorAll('#tfs button').forEach(x => x.classList.toggle('active', x.textContent === k));
+    render();
+  };
+  tfsEl.appendChild(b);
+});
+
+// ---------- التداول التجريبي ----------
+const START_CASH = 10000;
+let cash = START_CASH, pos = 0, avg = 0;
+const last = () => data[data.length - 1].close;
+
+function trade(side) {
+  const px = last();
+  if (side === 'buy') {
+    if (cash < px) return alert('رصيد غير كافٍ');
+    cash -= px;
+    avg = (avg * pos + px) / (pos + 1);
+    pos++;
+  } else {
+    if (pos < 1) return alert('لا توجد مراكز مفتوحة');
+    cash += px;
+    pos--;
+    if (pos === 0) avg = 0;
+  }
+  info();
+}
+
+function info() {
+  const px = last();
+  const eq = cash + pos * px;
+  document.getElementById('info').textContent =
+    `Price ${px.toFixed(2)} | Cash ${cash.toFixed(2)} | Position ${pos} | Avg ${avg.toFixed(2)} | Equity ${eq.toFixed(2)} | P&L ${(eq - START_CASH).toFixed(2)}`;
+}
+
+document.getElementById('buy').onclick = () => trade('buy');
+document.getElementById('sell').onclick = () => trade('sell');
+document.getElementById('sma').onchange = render;
+document.getElementById('ema').onchange = render;
+
+render();
+</script>
+</body>
+</html>
